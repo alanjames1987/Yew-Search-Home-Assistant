@@ -1,0 +1,174 @@
+"""Conversation agents that answer from Yew Search."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+import logging
+from typing import Any, Literal, override
+
+from homeassistant.components import conversation
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.const import MATCH_ALL
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+
+from . import YewSearchConfigEntry
+from .api import CitationStripper, YewSearchAuthError, YewSearchError
+from .const import CONF_CONFIG_ID, CONF_MODE, CONFIG_ID_DEFAULT, DOMAIN, MODE_SUMMARY
+
+_LOGGER = logging.getLogger(__name__)
+
+PARALLEL_UPDATES = 0
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    config_entry: YewSearchConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Add one conversation entity per conversation subentry."""
+    for subentry in config_entry.subentries.values():
+        if subentry.subentry_type != "conversation":
+            continue
+        async_add_entities(
+            [YewSearchConversationEntity(config_entry, subentry)],
+            config_subentry_id=subentry.subentry_id,
+        )
+
+
+class YewSearchConversationEntity(
+    conversation.ConversationEntity, conversation.AbstractConversationAgent
+):
+    """Answers a question with a Yew summary, or with the Yew agent.
+
+    It answers questions about your indexed content; it does not control
+    devices. Each question is a new Yew search: earlier turns of the
+    conversation are not sent, since Yew has no follow-up questions yet.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_supports_streaming = True
+
+    def __init__(self, entry: YewSearchConfigEntry, subentry: ConfigSubentry) -> None:
+        """Initialize the agent."""
+        self.entry = entry
+        self.subentry = subentry
+        self._attr_unique_id = subentry.subentry_id
+        self._attr_device_info = dr.DeviceInfo(
+            identifiers={(DOMAIN, subentry.subentry_id)},
+            name=subentry.title,
+            manufacturer="Yew Search",
+            model="Summary" if subentry.data[CONF_MODE] == MODE_SUMMARY else "Agent",
+            entry_type=dr.DeviceEntryType.SERVICE,
+        )
+
+    @property
+    @override
+    def supported_languages(self) -> list[str] | Literal["*"]:
+        """Yew answers in whatever language its model does."""
+        return MATCH_ALL
+
+    @override
+    async def _async_handle_message(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+    ) -> conversation.ConversationResult:
+        """Search Yew for the question and stream the answer into the chat log."""
+        client = self.entry.runtime_data
+        mode = self.subentry.data[CONF_MODE]
+        try:
+            search_query_id = await client.async_create_search(
+                await self._async_search_body(user_input.text)
+            )
+            async for _content in chat_log.async_add_delta_content_stream(
+                self.entity_id,
+                _answer_deltas(client.async_stream_answer(mode, search_query_id)),
+            ):
+                pass
+        except YewSearchAuthError as err:
+            self.entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(
+                "Yew Search rejected the API key. Re-authenticate the integration."
+            ) from err
+        except YewSearchError as err:
+            _LOGGER.error("Error answering from Yew Search: %s", err)
+            raise HomeAssistantError(
+                f"Sorry, I had a problem getting an answer from Yew Search: {err}"
+            ) from err
+
+        return conversation.async_get_result_from_chat_log(user_input, chat_log)
+
+    async def _async_search_body(self, question: str) -> dict[str, Any]:
+        """Build the search, filling in the user's Yew defaults.
+
+        Yew applies default configs in its web app, not on the server, so an
+        API client has to read them from the user's settings and send them.
+        """
+        settings = await self.entry.runtime_data.async_get_user_setting()
+        mode = self.subentry.data[CONF_MODE]
+        config_id = self.subentry.data[CONF_CONFIG_ID]
+        if mode == MODE_SUMMARY:
+            key, default_key, label = "ragConfigId", "defaultRagConfigId", "summary"
+        else:
+            key, default_key, label = "agentConfigId", "defaultAgentConfigId", "agent"
+        if config_id == CONFIG_ID_DEFAULT:
+            config_id = settings.get(default_key)
+        if not config_id:
+            raise YewSearchError(
+                f"no {label} config is chosen. Pick one for this agent in Home "
+                f"Assistant, or set a default {label} config in your Yew Search "
+                "settings"
+            )
+
+        body: dict[str, Any] = {"q": question, key: config_id}
+        for body_key, settings_key in (
+            ("embeddingConfigId", "defaultSearchEmbeddingConfigId"),
+            ("rerankConfigId", "defaultRerankConfigId"),
+        ):
+            if value := settings.get(settings_key):
+                body[body_key] = value
+        return body
+
+
+async def _answer_deltas(
+    events: AsyncGenerator[dict[str, Any]],
+) -> AsyncGenerator[conversation.AssistantContentDeltaDict]:
+    """Turn Yew's summary or agent events into chat log deltas.
+
+    Summary: 'chunk' events carry text, then 'done'. Agent: 'status' events
+    report progress, then one 'completion' carries the whole answer. Either
+    can send an 'error' event instead.
+    """
+    yield {"role": "assistant"}
+    stripper = CitationStripper()
+    answered = False
+    async for event in events:
+        event_type = event.get("type")
+        if event_type == "chunk":
+            if text := stripper.feed(event.get("text") or ""):
+                answered = True
+                yield {"content": text}
+        elif event_type == "completion":
+            answer = event.get("answer") or ""
+            if not answer and event.get("outcome") != "answered":
+                raise YewSearchError(
+                    f"the agent stopped without an answer ({event.get('outcome')})"
+                )
+            if text := stripper.feed(answer):
+                answered = True
+                yield {"content": text}
+        elif event_type == "error":
+            raise YewSearchError(str(event.get("message") or "unknown error"))
+        elif event_type == "done" and str(event.get("status")).startswith("failed"):
+            # The summary model failed; a 'skipped' summary (no results)
+            # falls through to the nothing-found answer below.
+            raise YewSearchError("the summary model failed")
+    if text := stripper.flush():
+        answered = True
+        yield {"content": text}
+    if not answered:
+        yield {"content": "Yew Search found nothing to answer that with."}

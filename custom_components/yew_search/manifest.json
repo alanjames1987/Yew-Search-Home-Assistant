@@ -1,0 +1,14 @@
+{
+  "domain": "yew_search",
+  "name": "Yew Search",
+  "after_dependencies": ["assist_pipeline", "intent"],
+  "codeowners": ["@alanjames1987"],
+  "config_flow": true,
+  "dependencies": ["conversation"],
+  "documentation": "https://github.com/alanjames1987/yew-search-home-assistant",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/alanjames1987/yew-search-home-assistant/issues",
+  "requirements": [],
+  "version": "2026.12.17.0"
+}

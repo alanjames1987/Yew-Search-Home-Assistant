@@ -1,0 +1,6 @@
+pytest-homeassistant-custom-component
+ruff
+# What Home Assistant's conversation component needs at test time
+hassil
+home-assistant-intents
+gazetteer-matcher

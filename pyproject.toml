@@ -1,0 +1,14 @@
+[tool.ruff]
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "PL", "SIM", "UP", "W"]
+ignore = ["PLR0913", "PLR2004"]
+
+[tool.ruff.lint.isort]
+# Home Assistant's import style
+force-sort-within-sections = true
+combine-as-imports = true
+known-first-party = ["custom_components"]
+known-third-party = ["homeassistant", "pytest_homeassistant_custom_component"]
+split-on-trailing-comma = false

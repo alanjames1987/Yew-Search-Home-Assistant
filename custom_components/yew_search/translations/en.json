@@ -1,0 +1,77 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "This Yew Search server is already configured",
+      "reauth_successful": "Re-authentication was successful"
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to Yew Search",
+      "invalid_auth": "Yew Search rejected the API key",
+      "invalid_url": "Invalid URL",
+      "unknown": "Unexpected response. Is this the URL of the Yew Search backend?"
+    },
+    "step": {
+      "user": {
+        "description": "Connect to your Yew Search backend. Create an API key in Yew Search under API Keys in the sidebar.",
+        "data": {
+          "url": "Backend URL",
+          "api_key": "API key"
+        },
+        "data_description": {
+          "url": "The URL of the Yew Search backend (the API), not the web app.",
+          "api_key": "Answers are made with this key's permissions and its owner's default configs."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Yew Search",
+        "description": "Yew Search rejected the API key. Enter a new one.",
+        "data": {
+          "api_key": "API key"
+        }
+      }
+    }
+  },
+  "config_subentries": {
+    "conversation": {
+      "entry_type": "Conversation agent",
+      "initiate_flow": {
+        "user": "Add conversation agent",
+        "reconfigure": "Reconfigure conversation agent"
+      },
+      "abort": {
+        "cannot_connect": "Failed to connect to Yew Search",
+        "entry_not_loaded": "Failed to add agent. The Yew Search configuration is not loaded.",
+        "reconfigure_successful": "Re-configuration was successful"
+      },
+      "step": {
+        "set_mode": {
+          "title": "Answer with",
+          "data": {
+            "name": "Name",
+            "mode": "Answer with"
+          },
+          "data_description": {
+            "mode": "A summary is quick and suits voice. The agent runs several searches for harder questions, and takes longer."
+          }
+        },
+        "set_config": {
+          "title": "Pick a config",
+          "data": {
+            "config_id": "Config"
+          },
+          "data_description": {
+            "config_id": "The Yew Search {mode} config to answer with. \"Your Yew Search default\" follows the default in your Yew Search settings."
+          }
+        }
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "summary": "Summary",
+        "agent": "Agent"
+      }
+    }
+  }
+}

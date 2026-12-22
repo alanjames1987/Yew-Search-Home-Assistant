@@ -1,6 +1,9 @@
-pytest-homeassistant-custom-component
+# Pinned: pytest-homeassistant-custom-component pins Home Assistant but not
+# every package HA's test fixtures patch, so a newer release can break setup.
+pytest-homeassistant-custom-component==0.13.375
+habluetooth==9.0.0
 ruff
 # What Home Assistant's conversation component needs at test time
-hassil
-home-assistant-intents
-gazetteer-matcher
+hassil==3.13.1
+home-assistant-intents==2026.12.1
+gazetteer-matcher==1.2.0

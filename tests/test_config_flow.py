@@ -1,14 +1,24 @@
 """Tests for the Yew Search config flow."""
 
+from unittest.mock import AsyncMock, MagicMock, patch
+
 from homeassistant import config_entries
+from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+import httpx
+import openai
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.yew_search.const import (
     CONF_CONFIG_ID,
+    CONF_LLM_API_KEY,
+    CONF_LLM_MODEL,
+    CONF_LLM_URL,
     CONF_MODE,
+    CONF_ROUTER_MODEL,
     CONFIG_ID_DEFAULT,
     DOMAIN,
     MODE_AGENT,
@@ -137,6 +147,11 @@ async def test_add_agent_subentry(
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {CONF_CONFIG_ID: "agent-1"}
     )
+    assert result["step_id"] == "set_llm"
+    # Left empty (the prompt field is pre-filled): no LLM, Yew only.
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_PROMPT: "You are a voice assistant."}
+    )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     subentry = next(
         s for s in setup_integration.subentries.values() if s.title == "Yew Agent"
@@ -184,8 +199,132 @@ async def test_reconfigure_subentry(
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {CONF_CONFIG_ID: "rag-2"}
     )
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert setup_integration.subentries[subentry.subentry_id].data[CONF_CONFIG_ID] == (
         "rag-2"
     )
+
+
+async def _to_llm_step(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
+    """Walk a new subentry flow to its LLM step."""
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "conversation"),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Router", CONF_MODE: MODE_SUMMARY}
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_CONFIG_ID: CONFIG_ID_DEFAULT}
+    )
+    assert result["step_id"] == "set_llm"
+    return result
+
+
+def _llm_client(models_list: AsyncMock) -> MagicMock:
+    client = MagicMock()
+    client.models.list = models_list
+    return client
+
+
+async def test_add_subentry_with_llm(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """An LLM is checked, then saved with its router model and tools."""
+    aioclient_mock.get(f"{URL}/v1/rag-config?limit=100", json={"results": []})
+    result = await _to_llm_step(hass, setup_integration)
+    llm_data = {
+        CONF_LLM_URL: "http://ollama.test/v1",
+        CONF_LLM_MODEL: "qwen3:14b",
+        CONF_ROUTER_MODEL: "qwen3:1.7b",
+        CONF_PROMPT: "Be brief.",
+        CONF_LLM_HASS_API: ["assist"],
+    }
+    with patch(
+        "openai.AsyncOpenAI", return_value=_llm_client(AsyncMock())
+    ) as mock_openai:
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], llm_data
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert mock_openai.call_args.kwargs["base_url"] == "http://ollama.test/v1"
+    assert mock_openai.call_args.kwargs["api_key"] == "none"
+    subentry = next(
+        s for s in setup_integration.subentries.values() if s.title == "Router"
+    )
+    assert subentry.data == {
+        CONF_MODE: MODE_SUMMARY,
+        CONF_CONFIG_ID: CONFIG_ID_DEFAULT,
+        **llm_data,
+    }
+
+
+_REQUEST = httpx.Request("GET", "http://ollama.test/v1/models")
+
+
+@pytest.mark.parametrize(
+    ("user_input", "side_effect", "error"),
+    [
+        ({CONF_LLM_URL: "http://ollama.test/v1"}, None, "llm_incomplete"),
+        ({CONF_LLM_MODEL: "qwen3"}, None, "llm_incomplete"),
+        ({CONF_LLM_API_KEY: "k"}, None, "llm_incomplete"),
+        (
+            {CONF_LLM_URL: "http://ollama.test/v1", CONF_LLM_MODEL: "qwen3"},
+            openai.APIConnectionError(request=_REQUEST),
+            "llm_cannot_connect",
+        ),
+        (
+            {CONF_LLM_URL: "http://ollama.test/v1", CONF_LLM_MODEL: "qwen3"},
+            openai.AuthenticationError(
+                "bad key", response=httpx.Response(401, request=_REQUEST), body=None
+            ),
+            "llm_invalid_auth",
+        ),
+    ],
+)
+async def test_llm_step_errors(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    user_input: dict,
+    side_effect: Exception | None,
+    error: str,
+) -> None:
+    """Half-filled or unreachable LLM settings are shown as errors."""
+    aioclient_mock.get(f"{URL}/v1/rag-config?limit=100", json={"results": []})
+    result = await _to_llm_step(hass, setup_integration)
+    with patch(
+        "openai.AsyncOpenAI",
+        return_value=_llm_client(AsyncMock(side_effect=side_effect)),
+    ):
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], user_input
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": error}
+
+
+async def test_llm_step_server_without_model_list(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A server that doesn't list models (404) is still accepted."""
+    aioclient_mock.get(f"{URL}/v1/rag-config?limit=100", json={"results": []})
+    result = await _to_llm_step(hass, setup_integration)
+    not_found = openai.NotFoundError(
+        "no", response=httpx.Response(404, request=_REQUEST), body=None
+    )
+    with patch(
+        "openai.AsyncOpenAI",
+        return_value=_llm_client(AsyncMock(side_effect=not_found)),
+    ):
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"],
+            {CONF_LLM_URL: "http://llm.test/v1", CONF_LLM_MODEL: "m"},
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY

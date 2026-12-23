@@ -9,7 +9,7 @@ Each question becomes a Yew Search search, answered with one of these:
 
 Citation markers like `[2]` are removed, so answers read well aloud.
 
-It answers questions only. It doesn't control your devices, so use it in its own Assist pipeline, or next to Home Assistant's default agent.
+On its own, it answers questions about your data only. Add an LLM (see below) and it can also answer general questions and control your home.
 
 ## Requirements
 
@@ -38,6 +38,22 @@ Copy `custom_components/yew_search` into your Home Assistant `config/custom_comp
 
 To add another agent, for example one in agent mode or with a specific summary config, open the integration and choose **Add conversation agent**.
 
+## Adding an LLM for Everything Else
+
+Each conversation agent can optionally have an LLM. With one, every question goes through three steps:
+
+1. **Basic controls:** turn on **Prefer handling commands locally** in your Assist pipeline (**Settings → Voice assistants**). Home Assistant then handles commands like "turn off the kitchen lights" itself, with no LLM, and only passes on what it doesn't recognize.
+2. **Routing:** a router model decides whether the question is about your own data (email, calendar, files, chats) or something else.
+3. **Answering:** questions about your data go to Yew Search. Everything else goes to the LLM, which can also control your home if you pick Home Assistant tools (usually **Assist**) for it.
+
+Set it up in the last step when adding or reconfiguring a conversation agent:
+
+- **LLM URL** and **LLM model:** any OpenAI-compatible API, for example OpenAI (`https://api.openai.com/v1`), Ollama (`http://<host>:11434/v1`), LiteLLM or OpenRouter.
+- **Router model** (optional): a small, fast model just for routing, such as a 1–3B model on Ollama or a "mini" tier, so routing adds a fraction of a second. Empty means the LLM model routes too.
+- **Instructions** and **Control Home Assistant:** like Home Assistant's own LLM agents.
+
+If the router can't decide or can't be reached, the question goes to Yew Search. To see each routing decision, turn on debug logging for the integration.
+
 ## How It Picks Configs
 
 A search uses your default embedding and rerank configs from your Yew Search settings. The summary or agent config is the one you picked for that conversation agent. If you chose **Your Yew Search default**, it's read from your Yew Search settings on every question, so changing your default in Yew Search takes effect right away.
@@ -45,7 +61,7 @@ A search uses your default embedding and rerank configs from your Yew Search set
 ## Limits
 
 - Each question is a new search. Follow-up questions don't know about earlier ones yet.
-- It doesn't control devices or answer questions about your Home Assistant.
+- Without an LLM, it doesn't control devices or answer general questions.
 
 ## Development
 

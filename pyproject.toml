@@ -3,7 +3,7 @@ target-version = "py314"
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "PL", "SIM", "UP", "W"]
-ignore = ["PLR0913", "PLR2004"]
+ignore = ["PLR0913", "PLR0917", "PLR2004"]
 
 [tool.ruff.lint.isort]
 # Home Assistant's import style

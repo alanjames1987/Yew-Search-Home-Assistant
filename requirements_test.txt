@@ -2,6 +2,8 @@
 # every package HA's test fixtures patch, so a newer release can break setup.
 pytest-homeassistant-custom-component==0.13.375
 habluetooth==9.0.0
+# Home Assistant 2026.10's pinned version
+openai==3.10.0
 ruff
 # What Home Assistant's conversation component needs at test time
 hassil==3.13.1

@@ -1,0 +1,270 @@
+"""Tests for routing between Yew Search and the LLM."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from homeassistant.components import conversation
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import llm
+import httpx
+import openai
+from openai.types.chat import ChatCompletionMessage
+from openai.types.chat.chat_completion_message_function_tool_call import (
+    ChatCompletionMessageFunctionToolCall,
+    Function,
+)
+import probatio
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+
+from custom_components.yew_search.const import (
+    CONF_CONFIG_ID,
+    CONF_LLM_MODEL,
+    CONF_LLM_URL,
+    CONF_MODE,
+    CONF_ROUTER_MODEL,
+    CONFIG_ID_DEFAULT,
+    MODE_SUMMARY,
+)
+
+from .conftest import mock_user_setting
+from .test_conversation import mock_search, sse
+
+ENTITY_ID = "conversation.yew_router"
+
+
+def reply(content: str | None = None, tool_calls: list | None = None):
+    """A chat completions response with one message."""
+    message = ChatCompletionMessage(
+        role="assistant", content=content, tool_calls=tool_calls
+    )
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+class LightTool(llm.Tool):
+    """A stand-in Home Assistant tool."""
+
+    name = "turn_on_light"
+    description = "Turn on a light"
+    parameters = probatio.Schema({probatio.Required("name"): str})
+
+    async def async_call(
+        self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context
+    ) -> llm.ToolResult:
+        """Turn on the light."""
+        return llm.ToolResult(
+            data={"success": True, "name": tool_input.tool_args["name"]}
+        )
+
+
+class HomeAPI(llm.API):
+    """A stand-in for Home Assistant's Assist API."""
+
+    async def async_get_api_instance(self, llm_context) -> llm.APIInstance:
+        """Return the API with its one tool."""
+        return llm.APIInstance(
+            api=self, api_prompt="", llm_context=llm_context, tools=[LightTool()]
+        )
+
+
+@pytest.fixture
+def llm_client() -> MagicMock:
+    """An OpenAI-compatible client whose replies each test sets."""
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock()
+    return client
+
+
+@pytest.fixture
+async def router_entry(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    llm_client: MagicMock,
+) -> MockConfigEntry:
+    """An agent with an LLM and a separate router model."""
+    llm.async_register_api(hass, HomeAPI(hass=hass, id="home", name="Home"))
+    hass.config_entries.async_add_subentry(
+        mock_config_entry,
+        ConfigSubentry(
+            data={
+                CONF_MODE: MODE_SUMMARY,
+                CONF_CONFIG_ID: CONFIG_ID_DEFAULT,
+                CONF_LLM_URL: "http://llm.test/v1",
+                CONF_LLM_MODEL: "big",
+                CONF_ROUTER_MODEL: "small",
+                CONF_PROMPT: "Be brief.",
+                CONF_LLM_HASS_API: ["home"],
+            },
+            subentry_type="conversation",
+            title="Yew Router",
+            unique_id=None,
+        ),
+    )
+    mock_user_setting(aioclient_mock)
+    with patch("openai.AsyncOpenAI", return_value=llm_client):
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+    return mock_config_entry
+
+
+async def ask(hass: HomeAssistant, text: str, conversation_id: str | None = None):
+    """Ask the routing agent a question."""
+    return await conversation.async_converse(
+        hass, text, conversation_id, Context(), agent_id=ENTITY_ID
+    )
+
+
+def yew_searched(aioclient_mock: AiohttpClientMocker) -> bool:
+    return any(call[0] == "POST" for call in aioclient_mock.mock_calls)
+
+
+async def test_general_question_goes_to_llm(
+    hass: HomeAssistant,
+    router_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    llm_client: MagicMock,
+) -> None:
+    """The router model picks the LLM, which answers; Yew isn't searched."""
+    llm_client.chat.completions.create.side_effect = [
+        reply("GENERAL"),
+        reply("About 10 minutes."),
+    ]
+    result = await ask(hass, "how long do I boil an egg?")
+
+    assert result.response.speech["plain"]["speech"] == "About 10 minutes."
+    assert not yew_searched(aioclient_mock)
+    router_call, answer_call = llm_client.chat.completions.create.call_args_list
+    assert router_call.kwargs["model"] == "small"
+    assert router_call.kwargs["messages"][1]["content"] == (
+        "how long do I boil an egg?"
+    )
+    assert answer_call.kwargs["model"] == "big"
+    assert "Be brief." in answer_call.kwargs["messages"][0]["content"]
+    assert [tool["function"]["name"] for tool in answer_call.kwargs["tools"]] == [
+        "turn_on_light"
+    ]
+
+
+async def test_llm_runs_home_assistant_tools(
+    hass: HomeAssistant,
+    router_entry: MockConfigEntry,
+    llm_client: MagicMock,
+) -> None:
+    """The LLM's tool calls run, and their results go back to it."""
+    tool_call = ChatCompletionMessageFunctionToolCall(
+        id="call_1",
+        type="function",
+        function=Function(name="turn_on_light", arguments='{"name": "kitchen"}'),
+    )
+    llm_client.chat.completions.create.side_effect = [
+        reply("GENERAL"),
+        reply(None, [tool_call]),
+        reply("The kitchen light is on."),
+    ]
+    result = await ask(hass, "light up the kitchen")
+
+    assert result.response.speech["plain"]["speech"] == "The kitchen light is on."
+    # The tool result is sent back on the call that produced the final answer.
+    messages = llm_client.chat.completions.create.call_args.kwargs["messages"]
+    tool_messages = [m for m in messages if m["role"] == "tool"]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["tool_call_id"] == "call_1"
+    assert '"name":"kitchen"' in tool_messages[0]["content"].replace(" ", "")
+
+
+async def test_personal_question_goes_to_yew(
+    hass: HomeAssistant,
+    router_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    llm_client: MagicMock,
+) -> None:
+    """The router picks Yew; a follow-up is routed with the earlier turn."""
+    llm_client.chat.completions.create.return_value = reply("YEW")
+    mock_search(
+        aioclient_mock,
+        "/v1/search/rag",
+        sse({"type": "chunk", "text": "Tuesday at 3pm [1]."}, {"type": "done"}),
+    )
+    result = await ask(hass, "when is my dentist appointment?")
+    assert result.response.speech["plain"]["speech"] == "Tuesday at 3pm."
+    assert yew_searched(aioclient_mock)
+
+    await ask(hass, "and who with?", result.conversation_id)
+    router_prompt = llm_client.chat.completions.create.call_args.kwargs["messages"][1][
+        "content"
+    ]
+    assert "user: when is my dentist appointment?" in router_prompt
+    assert "assistant: Tuesday at 3pm." in router_prompt
+    assert router_prompt.endswith("Question: and who with?")
+
+
+async def test_router_failure_falls_back_to_yew(
+    hass: HomeAssistant,
+    router_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    llm_client: MagicMock,
+) -> None:
+    """If the router model can't be reached, Yew answers as before."""
+    llm_client.chat.completions.create.side_effect = openai.APIConnectionError(
+        request=httpx.Request("POST", "http://llm.test/v1/chat/completions")
+    )
+    mock_search(
+        aioclient_mock,
+        "/v1/search/rag",
+        sse({"type": "chunk", "text": "From Yew."}, {"type": "done"}),
+    )
+    result = await ask(hass, "anything")
+    assert result.response.speech["plain"]["speech"] == "From Yew."
+
+
+async def test_unclear_route_goes_to_yew(
+    hass: HomeAssistant,
+    router_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    llm_client: MagicMock,
+) -> None:
+    """An answer that isn't GENERAL counts as Yew."""
+    llm_client.chat.completions.create.return_value = reply("Hmm, not sure.")
+    mock_search(
+        aioclient_mock,
+        "/v1/search/rag",
+        sse({"type": "chunk", "text": "From Yew."}, {"type": "done"}),
+    )
+    result = await ask(hass, "anything")
+    assert result.response.speech["plain"]["speech"] == "From Yew."
+
+
+async def test_llm_error_is_reported(
+    hass: HomeAssistant,
+    router_entry: MockConfigEntry,
+    llm_client: MagicMock,
+) -> None:
+    """An LLM failure after routing is an error response."""
+    llm_client.chat.completions.create.side_effect = [
+        reply("GENERAL"),
+        openai.APIConnectionError(
+            request=httpx.Request("POST", "http://llm.test/v1/chat/completions")
+        ),
+    ]
+    result = await ask(hass, "tell me a joke")
+    assert result.response.response_type.value == "error"
+
+
+async def test_control_feature_only_with_tools(
+    hass: HomeAssistant, router_entry: MockConfigEntry
+) -> None:
+    """The agent says it can control the home only when it has tools."""
+    state = hass.states.get(ENTITY_ID)
+    assert state.attributes["supported_features"] == (
+        conversation.ConversationEntityFeature.CONTROL
+    )
+    assert (
+        hass.states.get("conversation.yew_search").attributes.get(
+            "supported_features", 0
+        )
+        == 0
+    )

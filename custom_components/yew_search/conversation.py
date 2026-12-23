@@ -3,20 +3,35 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from functools import partial
 import logging
 from typing import Any, Literal, override
 
 from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.const import MATCH_ALL
+from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.httpx_client import get_async_client
+import openai
 
 from . import YewSearchConfigEntry
 from .api import CitationStripper, YewSearchAuthError, YewSearchError
-from .const import CONF_CONFIG_ID, CONF_MODE, CONFIG_ID_DEFAULT, DOMAIN, MODE_SUMMARY
+from .const import (
+    CONF_CONFIG_ID,
+    CONF_LLM_API_KEY,
+    CONF_LLM_MODEL,
+    CONF_LLM_URL,
+    CONF_MODE,
+    CONF_ROUTER_MODEL,
+    CONFIG_ID_DEFAULT,
+    DOMAIN,
+    MODE_SUMMARY,
+    ROUTE_LLM,
+)
+from .llm_route import async_answer, async_route
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,30 +47,62 @@ async def async_setup_entry(
     for subentry in config_entry.subentries.values():
         if subentry.subentry_type != "conversation":
             continue
+        llm_client = None
+        if subentry.data.get(CONF_LLM_URL) and subentry.data.get(CONF_LLM_MODEL):
+            llm_client = await async_create_llm_client(
+                hass, subentry.data[CONF_LLM_URL], subentry.data.get(CONF_LLM_API_KEY)
+            )
         async_add_entities(
-            [YewSearchConversationEntity(config_entry, subentry)],
+            [YewSearchConversationEntity(config_entry, subentry, llm_client)],
             config_subentry_id=subentry.subentry_id,
         )
+
+
+async def async_create_llm_client(
+    hass: HomeAssistant, url: str, api_key: str | None
+) -> openai.AsyncOpenAI:
+    """Create an OpenAI-compatible client, off the event loop like HA does."""
+    return await hass.async_add_executor_job(
+        partial(
+            openai.AsyncOpenAI,
+            base_url=url,
+            # The client needs a key; servers without auth (Ollama) ignore it.
+            api_key=api_key or "none",
+            http_client=get_async_client(hass),
+        )
+    )
 
 
 class YewSearchConversationEntity(
     conversation.ConversationEntity, conversation.AbstractConversationAgent
 ):
-    """Answers a question with a Yew summary, or with the Yew agent.
+    """Answers a question with a Yew summary or the Yew agent, or an LLM.
 
-    It answers questions about your indexed content; it does not control
-    devices. Each question is a new Yew search: earlier turns of the
-    conversation are not sent, since Yew has no follow-up questions yet.
+    With no LLM set, every question goes to Yew Search. With one, a router
+    model decides per question: questions about the user's data go to Yew,
+    everything else to the LLM, which can also control the home through
+    Home Assistant's tools. Each Yew question is a new Yew search: earlier
+    turns are not sent, since Yew has no follow-up questions yet.
     """
 
     _attr_has_entity_name = True
     _attr_name = None
     _attr_supports_streaming = True
 
-    def __init__(self, entry: YewSearchConfigEntry, subentry: ConfigSubentry) -> None:
+    def __init__(
+        self,
+        entry: YewSearchConfigEntry,
+        subentry: ConfigSubentry,
+        llm_client: openai.AsyncOpenAI | None = None,
+    ) -> None:
         """Initialize the agent."""
         self.entry = entry
         self.subentry = subentry
+        self._llm_client = llm_client
+        if llm_client is not None and subentry.data.get(CONF_LLM_HASS_API):
+            self._attr_supported_features = (
+                conversation.ConversationEntityFeature.CONTROL
+            )
         self._attr_unique_id = subentry.subentry_id
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, subentry.subentry_id)},
@@ -77,7 +124,13 @@ class YewSearchConversationEntity(
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
-        """Search Yew for the question and stream the answer into the chat log."""
+        """Answer from Yew Search or the LLM, into the chat log."""
+        if (
+            self._llm_client is not None
+            and await self._async_route(user_input, chat_log) == ROUTE_LLM
+        ):
+            return await self._async_handle_with_llm(user_input, chat_log)
+
         client = self.entry.runtime_data
         mode = self.subentry.data[CONF_MODE]
         try:
@@ -100,6 +153,51 @@ class YewSearchConversationEntity(
                 f"Sorry, I had a problem getting an answer from Yew Search: {err}"
             ) from err
 
+        return conversation.async_get_result_from_chat_log(user_input, chat_log)
+
+    async def _async_route(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+    ) -> str | None:
+        """Ask the router model where the question goes. None means Yew."""
+        assert self._llm_client is not None
+        data = self.subentry.data
+        try:
+            route = await async_route(
+                self._llm_client,
+                data.get(CONF_ROUTER_MODEL) or data[CONF_LLM_MODEL],
+                user_input.text,
+                chat_log,
+            )
+        except openai.OpenAIError as err:
+            _LOGGER.warning("Router failed, asking Yew Search instead: %s", err)
+            return None
+        # Turn on debug logging for the integration to collect real routing
+        # decisions, for tuning the prompt or trying embedding routing later.
+        _LOGGER.debug("Routed %r to %s", user_input.text, route)
+        return route
+
+    async def _async_handle_with_llm(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+    ) -> conversation.ConversationResult:
+        """Answer with the LLM, with Home Assistant's tools if any are chosen."""
+        assert self._llm_client is not None
+        data = self.subentry.data
+        try:
+            await chat_log.async_provide_llm_data(
+                user_input.as_llm_context(DOMAIN),
+                data.get(CONF_LLM_HASS_API),
+                data.get(CONF_PROMPT),
+                user_input.extra_system_prompt,
+            )
+        except conversation.ConverseError as err:
+            return err.as_conversation_result()
+        await async_answer(
+            self._llm_client, data[CONF_LLM_MODEL], self.entity_id, chat_log
+        )
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
 
     async def _async_search_body(self, question: str) -> dict[str, Any]:

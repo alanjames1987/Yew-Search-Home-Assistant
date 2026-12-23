@@ -19,6 +19,8 @@
   "integration_type": "service",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/alanjames1987/Yew-Search-Home-Assistant/issues",
-  "requirements": [],
-  "version": "2026.12.17.0"
+  "requirements": [
+    "openai>=3.10.0"
+  ],
+  "version": "2026.12.23.0"
 }

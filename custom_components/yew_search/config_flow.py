@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 import logging
 from typing import Any, override
@@ -13,19 +14,27 @@ from homeassistant.config_entries import (
     ConfigSubentryFlow,
     SubentryFlowResult,
 )
-from homeassistant.const import CONF_API_KEY, CONF_NAME, CONF_URL
+from homeassistant.const import (
+    CONF_API_KEY,
+    CONF_LLM_HASS_API,
+    CONF_NAME,
+    CONF_PROMPT,
+    CONF_URL,
+)
 from homeassistant.core import callback
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TemplateSelector,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
+import openai
 import probatio
 
 from . import YewSearchConfigEntry
@@ -37,14 +46,20 @@ from .api import (
 )
 from .const import (
     CONF_CONFIG_ID,
+    CONF_LLM_API_KEY,
+    CONF_LLM_MODEL,
+    CONF_LLM_URL,
     CONF_MODE,
+    CONF_ROUTER_MODEL,
     CONFIG_ID_DEFAULT,
     DEFAULT_CONVERSATION_NAME,
     DEFAULT_CONVERSATION_OPTIONS,
     DOMAIN,
     MODE_AGENT,
     MODE_SUMMARY,
+    REQUEST_TIMEOUT,
 )
+from .conversation import async_create_llm_client
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -218,12 +233,7 @@ class ConversationFlowHandler(ConfigSubentryFlow):
         """Pick the Yew summary or agent config, or the Yew default."""
         if user_input is not None:
             self._data[CONF_CONFIG_ID] = user_input[CONF_CONFIG_ID]
-            if self._is_new:
-                assert self._name is not None
-                return self.async_create_entry(title=self._name, data=self._data)
-            return self.async_update_and_abort(
-                self._get_entry(), self._get_reconfigure_subentry(), data=self._data
-            )
+            return await self.async_step_set_llm()
 
         client: YewSearchClient = self._get_entry().runtime_data
         try:
@@ -261,6 +271,100 @@ class ConversationFlowHandler(ConfigSubentryFlow):
             ),
             description_placeholders={"mode": self._data[CONF_MODE]},
         )
+
+    async def async_step_set_llm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Optionally add an LLM for questions that aren't about your data."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            llm_data = {key: value for key, value in user_input.items() if value}
+            errors = await self._async_validate_llm(llm_data)
+            if not errors:
+                if not llm_data.get(CONF_LLM_URL):
+                    # No LLM: drop the prompt and tools it would have used.
+                    llm_data = {}
+                data = {**self._data, **llm_data}
+                if self._is_new:
+                    assert self._name is not None
+                    return self.async_create_entry(title=self._name, data=data)
+                return self.async_update_and_abort(
+                    self._get_entry(), self._get_reconfigure_subentry(), data=data
+                )
+            current: Mapping[str, Any] = user_input
+        elif self._is_new:
+            current = {}
+        else:
+            current = self._get_reconfigure_subentry().data
+
+        def suggested(key: str, default: Any = None) -> dict[str, Any]:
+            return {"suggested_value": current.get(key, default)}
+
+        valid_apis = [api.id for api in llm.async_get_apis(self.hass)]
+        schema = {
+            probatio.Optional(CONF_LLM_URL, description=suggested(CONF_LLM_URL)): (
+                TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
+            ),
+            probatio.Optional(
+                CONF_LLM_API_KEY, description=suggested(CONF_LLM_API_KEY)
+            ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            probatio.Optional(
+                CONF_LLM_MODEL, description=suggested(CONF_LLM_MODEL)
+            ): TextSelector(),
+            probatio.Optional(
+                CONF_ROUTER_MODEL, description=suggested(CONF_ROUTER_MODEL)
+            ): TextSelector(),
+            probatio.Optional(
+                CONF_PROMPT,
+                description=suggested(CONF_PROMPT, llm.DEFAULT_INSTRUCTIONS_PROMPT),
+            ): TemplateSelector(),
+            probatio.Optional(
+                CONF_LLM_HASS_API,
+                description={
+                    "suggested_value": [
+                        api
+                        for api in current.get(CONF_LLM_HASS_API, [])
+                        if api in valid_apis
+                    ]
+                },
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(label=api.name, value=api.id)
+                        for api in llm.async_get_apis(self.hass)
+                    ],
+                    multiple=True,
+                    mode=SelectSelectorMode.LIST,
+                )
+            ),
+        }
+        return self.async_show_form(
+            step_id="set_llm", data_schema=probatio.Schema(schema), errors=errors
+        )
+
+    async def _async_validate_llm(self, data: dict[str, Any]) -> dict[str, str]:
+        """Check the LLM settings, if there are any."""
+        if not data.get(CONF_LLM_URL) and not data.get(CONF_LLM_MODEL):
+            if any(key in data for key in (CONF_LLM_API_KEY, CONF_ROUTER_MODEL)):
+                return {"base": "llm_incomplete"}
+            return {}
+        if not data.get(CONF_LLM_URL) or not data.get(CONF_LLM_MODEL):
+            return {"base": "llm_incomplete"}
+        client = await async_create_llm_client(
+            self.hass, data[CONF_LLM_URL], data.get(CONF_LLM_API_KEY)
+        )
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                await client.models.list()
+        except openai.AuthenticationError:
+            return {"base": "llm_invalid_auth"}
+        except openai.APIConnectionError, TimeoutError:
+            return {"base": "llm_cannot_connect"}
+        except openai.OpenAIError:
+            # Reachable, but it doesn't list models. Not every
+            # OpenAI-compatible server does, so this isn't an error.
+            pass
+        return {}
 
     async_step_user = async_step_set_mode
     async_step_reconfigure = async_step_set_mode

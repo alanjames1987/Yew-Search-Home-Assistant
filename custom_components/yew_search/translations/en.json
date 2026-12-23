@@ -62,7 +62,32 @@
           "data_description": {
             "config_id": "The Yew Search {mode} config to answer with. \"Your Yew Search default\" follows the default in your Yew Search settings."
           }
+        },
+        "set_llm": {
+          "title": "LLM for everything else (optional)",
+          "description": "Leave this empty to send every question to Yew Search. With an LLM, a router model decides for each question: questions about your own data go to Yew Search, and everything else goes to the LLM, which can also control your home. Any OpenAI-compatible API works, such as OpenAI, Ollama (its /v1 URL), LiteLLM or OpenRouter.",
+          "data": {
+            "llm_url": "LLM URL",
+            "llm_api_key": "LLM API key",
+            "llm_model": "LLM model",
+            "router_model": "Router model",
+            "prompt": "Instructions",
+            "llm_hass_api": "Control Home Assistant"
+          },
+          "data_description": {
+            "llm_url": "The OpenAI-compatible base URL, usually ending in /v1.",
+            "llm_api_key": "Leave empty if the server doesn't need one.",
+            "llm_model": "The model that answers general questions and controls your home.",
+            "router_model": "A small, fast model that decides where each question goes. Leave empty to use the LLM model.",
+            "prompt": "Instructions for the LLM. This can be a template.",
+            "llm_hass_api": "Let the LLM use these Home Assistant tools, for example to control devices."
+          }
         }
+      },
+      "error": {
+        "llm_incomplete": "Enter both the LLM URL and the LLM model, or leave all the LLM fields empty.",
+        "llm_cannot_connect": "Failed to connect to the LLM",
+        "llm_invalid_auth": "The LLM rejected the API key"
       }
     }
   },

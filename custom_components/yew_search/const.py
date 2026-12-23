@@ -23,3 +23,18 @@ DEFAULT_CONVERSATION_OPTIONS = {
 # agent runs several searches), so the answer stream has its own limit.
 REQUEST_TIMEOUT = 15
 ANSWER_TIMEOUT = 300
+
+# Optional LLM for questions that aren't about the user's data. Any
+# OpenAI-compatible endpoint works (OpenAI, Ollama's /v1, LiteLLM, OpenRouter,
+# vLLM, llama.cpp), the same way Home Assistant's own LiteLLM and OpenRouter
+# integrations reach many providers through one client. With no URL and model
+# set, every question goes to Yew Search, as before.
+CONF_LLM_URL = "llm_url"
+CONF_LLM_API_KEY = "llm_api_key"
+CONF_LLM_MODEL = "llm_model"
+# A smaller, faster model just for deciding where a question goes. Empty means
+# the LLM model decides.
+CONF_ROUTER_MODEL = "router_model"
+
+ROUTE_YEW = "yew"
+ROUTE_LLM = "llm"

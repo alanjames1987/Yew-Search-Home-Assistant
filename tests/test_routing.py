@@ -93,9 +93,11 @@ async def router_entry(
             data={
                 CONF_MODE: MODE_SUMMARY,
                 CONF_CONFIG_ID: CONFIG_ID_DEFAULT,
-                CONF_LLM_URL: "http://llm.test/v1",
-                CONF_LLM_MODEL: "big",
-                CONF_ROUTER_MODEL: "small",
+                # Saved with stray spaces, as the config flow could before it
+                # trimmed: they're trimmed when read.
+                CONF_LLM_URL: " http://llm.test/v1 ",
+                CONF_LLM_MODEL: "big ",
+                CONF_ROUTER_MODEL: " small",
                 CONF_PROMPT: "Be brief.",
                 CONF_LLM_HASS_API: ["home"],
             },
@@ -105,9 +107,15 @@ async def router_entry(
         ),
     )
     mock_user_setting(aioclient_mock)
-    with patch("openai.AsyncOpenAI", return_value=llm_client):
+    with patch("openai.AsyncOpenAI", return_value=llm_client) as mock_openai:
         await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
+    llm_call = next(
+        call
+        for call in mock_openai.call_args_list
+        if call.kwargs["base_url"].endswith("/v1")
+    )
+    assert llm_call.kwargs["base_url"] == "http://llm.test/v1"
     return mock_config_entry
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from functools import partial
 import logging
 from typing import Any, Literal, override
@@ -48,14 +48,27 @@ async def async_setup_entry(
         if subentry.subentry_type != "conversation":
             continue
         llm_client = None
-        if subentry.data.get(CONF_LLM_URL) and subentry.data.get(CONF_LLM_MODEL):
+        if _setting(subentry.data, CONF_LLM_URL) and _setting(
+            subentry.data, CONF_LLM_MODEL
+        ):
             llm_client = await async_create_llm_client(
-                hass, subentry.data[CONF_LLM_URL], subentry.data.get(CONF_LLM_API_KEY)
+                hass,
+                _setting(subentry.data, CONF_LLM_URL),
+                _setting(subentry.data, CONF_LLM_API_KEY) or None,
             )
         async_add_entities(
             [YewSearchConversationEntity(config_entry, subentry, llm_client)],
             config_subentry_id=subentry.subentry_id,
         )
+
+
+def _setting(data: Mapping[str, Any], key: str) -> str:
+    """Read a saved LLM setting, trimmed.
+
+    The config flow trims what it saves; this also covers agents saved
+    before it did.
+    """
+    return str(data.get(key) or "").strip()
 
 
 async def async_create_llm_client(
@@ -166,7 +179,7 @@ class YewSearchConversationEntity(
         try:
             route = await async_route(
                 self._llm_client,
-                data.get(CONF_ROUTER_MODEL) or data[CONF_LLM_MODEL],
+                _setting(data, CONF_ROUTER_MODEL) or _setting(data, CONF_LLM_MODEL),
                 user_input.text,
                 chat_log,
             )
@@ -196,7 +209,10 @@ class YewSearchConversationEntity(
         except conversation.ConverseError as err:
             return err.as_conversation_result()
         await async_answer(
-            self._llm_client, data[CONF_LLM_MODEL], self.entity_id, chat_log
+            self._llm_client,
+            _setting(data, CONF_LLM_MODEL),
+            self.entity_id,
+            chat_log,
         )
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
 

@@ -87,7 +87,8 @@
       "error": {
         "llm_incomplete": "Enter both the LLM URL and the LLM model, or leave all the LLM fields empty.",
         "llm_cannot_connect": "Failed to connect to the LLM",
-        "llm_invalid_auth": "The LLM rejected the API key"
+        "llm_invalid_auth": "The LLM rejected the API key",
+        "llm_invalid_url": "Invalid LLM URL. It should start with http:// or https://"
       }
     }
   },

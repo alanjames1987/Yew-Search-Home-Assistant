@@ -238,8 +238,9 @@ async def test_add_subentry_with_llm(
     aioclient_mock.get(f"{URL}/v1/rag-config?limit=100", json={"results": []})
     result = await _to_llm_step(hass, setup_integration)
     llm_data = {
-        CONF_LLM_URL: "http://ollama.test/v1",
-        CONF_LLM_MODEL: "qwen3:14b",
+        # Pasted with stray spaces, which are trimmed.
+        CONF_LLM_URL: " http://ollama.test/v1 ",
+        CONF_LLM_MODEL: "qwen3:14b ",
         CONF_ROUTER_MODEL: "qwen3:1.7b",
         CONF_PROMPT: "Be brief.",
         CONF_LLM_HASS_API: ["assist"],
@@ -260,6 +261,8 @@ async def test_add_subentry_with_llm(
         CONF_MODE: MODE_SUMMARY,
         CONF_CONFIG_ID: CONFIG_ID_DEFAULT,
         **llm_data,
+        CONF_LLM_URL: "http://ollama.test/v1",
+        CONF_LLM_MODEL: "qwen3:14b",
     }
 
 
@@ -272,6 +275,11 @@ _REQUEST = httpx.Request("GET", "http://ollama.test/v1/models")
         ({CONF_LLM_URL: "http://ollama.test/v1"}, None, "llm_incomplete"),
         ({CONF_LLM_MODEL: "qwen3"}, None, "llm_incomplete"),
         ({CONF_LLM_API_KEY: "k"}, None, "llm_incomplete"),
+        (
+            {CONF_LLM_URL: "api.anthropic.com/v1", CONF_LLM_MODEL: "claude"},
+            None,
+            "llm_invalid_url",
+        ),
         (
             {CONF_LLM_URL: "http://ollama.test/v1", CONF_LLM_MODEL: "qwen3"},
             openai.APIConnectionError(request=_REQUEST),

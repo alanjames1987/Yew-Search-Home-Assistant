@@ -278,7 +278,14 @@ class ConversationFlowHandler(ConfigSubentryFlow):
         """Optionally add an LLM for questions that aren't about your data."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            llm_data = {key: value for key, value in user_input.items() if value}
+            # Trim pasted values: a stray space in the URL makes it invalid.
+            llm_data = {
+                key: value.strip()
+                if isinstance(value, str) and key != CONF_PROMPT
+                else value
+                for key, value in user_input.items()
+            }
+            llm_data = {key: value for key, value in llm_data.items() if value}
             errors = await self._async_validate_llm(llm_data)
             if not errors:
                 if not llm_data.get(CONF_LLM_URL):
@@ -350,6 +357,10 @@ class ConversationFlowHandler(ConfigSubentryFlow):
             return {}
         if not data.get(CONF_LLM_URL) or not data.get(CONF_LLM_MODEL):
             return {"base": "llm_incomplete"}
+        try:
+            cv.url(data[CONF_LLM_URL])
+        except probatio.Invalid:
+            return {"base": "llm_invalid_url"}
         client = await async_create_llm_client(
             self.hass, data[CONF_LLM_URL], data.get(CONF_LLM_API_KEY)
         )

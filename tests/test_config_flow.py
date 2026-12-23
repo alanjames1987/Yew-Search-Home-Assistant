@@ -6,6 +6,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import llm
 import httpx
 import openai
 import pytest
@@ -26,6 +27,7 @@ from custom_components.yew_search.const import (
 )
 
 from .conftest import API_KEY, URL, mock_user_setting
+from .test_routing import AdminAPI, HomeAPI
 
 
 async def test_user_flow(
@@ -227,6 +229,22 @@ def _llm_client(models_list: AsyncMock) -> MagicMock:
     client = MagicMock()
     client.models.list = models_list
     return client
+
+
+async def test_llm_step_hides_admin_only_tools(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Tool sets a voice request can't use aren't offered."""
+    llm.async_register_api(hass, HomeAPI(hass=hass, id="home", name="Home"))
+    llm.async_register_api(hass, AdminAPI(hass=hass, id="admin", name="Admin"))
+    aioclient_mock.get(f"{URL}/v1/rag-config?limit=100", json={"results": []})
+    result = await _to_llm_step(hass, setup_integration)
+    options = result["data_schema"].schema[CONF_LLM_HASS_API].config["options"]
+    values = [option["value"] for option in options]
+    assert "home" in values
+    assert "admin" not in values
 
 
 async def test_add_subentry_with_llm(

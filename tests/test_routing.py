@@ -70,6 +70,24 @@ class HomeAPI(llm.API):
         )
 
 
+class AdminTool(LightTool):
+    """A tool from an admin-only tool set."""
+
+    name = "call_any_action"
+
+
+class AdminAPI(llm.API):
+    """A stand-in for HA's admin-only "Home Assistant" tool set."""
+
+    requires_admin = True
+
+    async def async_get_api_instance(self, llm_context) -> llm.APIInstance:
+        """Return the API with its one tool."""
+        return llm.APIInstance(
+            api=self, api_prompt="", llm_context=llm_context, tools=[AdminTool()]
+        )
+
+
 @pytest.fixture
 def llm_client() -> MagicMock:
     """An OpenAI-compatible client whose replies each test sets."""
@@ -87,6 +105,7 @@ async def router_entry(
 ) -> MockConfigEntry:
     """An agent with an LLM and a separate router model."""
     llm.async_register_api(hass, HomeAPI(hass=hass, id="home", name="Home"))
+    llm.async_register_api(hass, AdminAPI(hass=hass, id="admin", name="Admin"))
     hass.config_entries.async_add_subentry(
         mock_config_entry,
         ConfigSubentry(
@@ -99,7 +118,9 @@ async def router_entry(
                 CONF_LLM_MODEL: "big ",
                 CONF_ROUTER_MODEL: " small",
                 CONF_PROMPT: "Be brief.",
-                CONF_LLM_HASS_API: ["home"],
+                # "admin" was selectable before the config flow hid admin-only
+                # tool sets, and "gone" has since been removed from HA.
+                CONF_LLM_HASS_API: ["home", "admin", "gone"],
             },
             subentry_type="conversation",
             title="Yew Router",
@@ -155,6 +176,30 @@ async def test_general_question_goes_to_llm(
     assert [tool["function"]["name"] for tool in answer_call.kwargs["tools"]] == [
         "turn_on_light"
     ]
+
+
+async def test_admin_only_tools_are_skipped(
+    hass: HomeAssistant,
+    router_entry: MockConfigEntry,
+    llm_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Admin-only and missing tool sets are left out, with one warning."""
+    llm_client.chat.completions.create.side_effect = [
+        reply("GENERAL"),
+        reply("Done."),
+        reply("GENERAL"),
+        reply("Done again."),
+    ]
+    result = await ask(hass, "dim the lights")
+    assert result.response.speech["plain"]["speech"] == "Done."
+    await ask(hass, "and the porch", result.conversation_id)
+
+    tools = llm_client.chat.completions.create.call_args.kwargs["tools"]
+    assert [tool["function"]["name"] for tool in tools] == ["turn_on_light"]
+    warnings = [r for r in caplog.records if "admin-only" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "admin, gone" in warnings[0].getMessage()
 
 
 async def test_llm_runs_home_assistant_tools(

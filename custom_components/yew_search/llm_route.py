@@ -13,6 +13,7 @@ import logging
 from typing import Any, Literal
 
 from homeassistant.components import conversation
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.helpers.json import json_dumps
@@ -50,6 +51,22 @@ GENERAL: anything else - general knowledge, conversation, maths, or \
 controlling or asking about the smart home and its devices.
 
 If earlier turns are given, use them to understand a follow-up question."""
+
+
+@callback
+def async_get_voice_apis(hass: HomeAssistant) -> list[llm.API]:
+    """Return the Home Assistant tool sets a voice request can use.
+
+    Leaves out admin-only ones, such as "Home Assistant" (added in HA 2026.12):
+    HA grants those only to a logged-in admin, and a voice satellite has no
+    user, so choosing one makes every LLM answer fail with Unauthorized.
+    Before HA 2026.12 no tool set is admin-only and there's no flag to read.
+    """
+    return [
+        api
+        for api in llm.async_get_apis(hass)
+        if not getattr(api, "requires_admin", False)
+    ]
 
 
 def _format_tool(

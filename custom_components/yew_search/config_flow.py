@@ -60,6 +60,7 @@ from .const import (
     REQUEST_TIMEOUT,
 )
 from .conversation import async_create_llm_client
+from .llm_route import async_get_voice_apis
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -307,7 +308,8 @@ class ConversationFlowHandler(ConfigSubentryFlow):
         def suggested(key: str, default: Any = None) -> dict[str, Any]:
             return {"suggested_value": current.get(key, default)}
 
-        valid_apis = [api.id for api in llm.async_get_apis(self.hass)]
+        voice_apis = async_get_voice_apis(self.hass)
+        valid_apis = [api.id for api in voice_apis]
         schema = {
             probatio.Optional(CONF_LLM_URL, description=suggested(CONF_LLM_URL)): (
                 TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
@@ -338,7 +340,7 @@ class ConversationFlowHandler(ConfigSubentryFlow):
                 SelectSelectorConfig(
                     options=[
                         SelectOptionDict(label=api.name, value=api.id)
-                        for api in llm.async_get_apis(self.hass)
+                        for api in voice_apis
                     ],
                     multiple=True,
                     mode=SelectSelectorMode.LIST,

@@ -31,7 +31,7 @@ from .const import (
     MODE_SUMMARY,
     ROUTE_LLM,
 )
-from .llm_route import async_answer, async_route
+from .llm_route import async_answer, async_get_voice_apis, async_route
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -123,6 +123,7 @@ class YewSearchConversationEntity(
         self.entry = entry
         self.subentry = subentry
         self._llm_client = llm_client
+        self._skipped_api_ids: set[str] = set()
         if llm_client is not None and subentry.data.get(CONF_LLM_HASS_API):
             self._attr_supported_features = (
                 conversation.ConversationEntityFeature.CONTROL
@@ -213,7 +214,7 @@ class YewSearchConversationEntity(
         try:
             await chat_log.async_provide_llm_data(
                 user_input.as_llm_context(DOMAIN),
-                data.get(CONF_LLM_HASS_API),
+                self._voice_api_ids(),
                 data.get(CONF_PROMPT),
                 user_input.extra_system_prompt,
             )
@@ -226,6 +227,25 @@ class YewSearchConversationEntity(
             chat_log,
         )
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
+
+    def _voice_api_ids(self) -> list[str] | None:
+        """The chosen Home Assistant tool sets a voice request can use.
+
+        Drops admin-only ones (saved before the config flow hid them) and
+        ones that no longer exist, either of which would fail every answer.
+        """
+        chosen = self.subentry.data.get(CONF_LLM_HASS_API) or []
+        usable = {api.id for api in async_get_voice_apis(self.hass)}
+        if skipped := sorted(set(chosen) - usable - self._skipped_api_ids):
+            self._skipped_api_ids.update(skipped)
+            _LOGGER.warning(
+                "%s: not giving the LLM these Home Assistant tools, which are "
+                "admin-only or no longer exist: %s. Reconfigure the agent to "
+                "remove them",
+                self.subentry.title,
+                ", ".join(skipped),
+            )
+        return [api_id for api_id in chosen if api_id in usable] or None
 
     async def _async_search_body(self, question: str) -> dict[str, Any]:
         """Build the search, filling in the user's Yew defaults.

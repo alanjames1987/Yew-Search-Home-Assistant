@@ -50,7 +50,7 @@ Set it up in the last step when adding or reconfiguring a conversation agent:
 
 - **LLM URL** and **LLM model:** any OpenAI-compatible API, for example OpenAI (`https://api.openai.com/v1`), Anthropic (`https://api.anthropic.com/v1/`, through its [OpenAI SDK compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)), Ollama (`http://<host>:11434/v1`), LiteLLM or OpenRouter.
 - **Router model** (optional): a small, fast model just for routing, such as a 1–3B model on Ollama or a "mini" tier, so routing adds a fraction of a second. Empty means the LLM model routes too.
-- **Instructions** and **Control Home Assistant:** like Home Assistant's own LLM agents.
+- **Instructions** and **Control Home Assistant:** like Home Assistant's own LLM agents. Pick **Device control** to let the LLM turn things on and off and read sensors (for the entities you've exposed to Assist). Admin-only tool sets, such as **Home Assistant** in HA 2026.12, aren't offered: HA only allows them for a logged-in admin, and voice requests have no user.
 
 If the router can't decide or can't be reached, the question goes to Yew Search. To see each routing decision, turn on debug logging for the integration.
 

@@ -52,6 +52,28 @@ controlling or asking about the smart home and its devices.
 
 If earlier turns are given, use them to understand a follow-up question."""
 
+# Set as `native` on the chat log's assistant content for answers that came
+# from Yew Search, so the LLM can be told they did. Otherwise it reads them as
+# its own replies and, knowing it can't read email, "corrects" them.
+YEW_ANSWER = "yew_search_answer"
+YEW_LABEL = "[Yew Search answered this from the user's own data]"
+YEW_NOTE = (
+    "Replies in this conversation that start with "
+    f"{YEW_LABEL} came from Yew Search, the user's private knowledge engine, "
+    "which reads their email, files and other saved data. You did not write "
+    "them and can't see that data, but they are correct: build on them and "
+    "never apologise for or contradict them. Don't start your own replies "
+    "with that label."
+)
+
+
+def _is_yew_answer(content: conversation.Content) -> bool:
+    """Whether chat log content is an answer from Yew Search."""
+    return (
+        isinstance(content, conversation.AssistantContent)
+        and content.native == YEW_ANSWER
+    )
+
 
 @callback
 def async_get_voice_apis(hass: HomeAssistant) -> list[llm.API]:
@@ -100,9 +122,10 @@ def _to_message(content: conversation.Content) -> ChatCompletionMessageParam | N
     if role == "user" and content.content:
         return ChatCompletionUserMessageParam(role="user", content=content.content)
     if role == "assistant":
-        param = ChatCompletionAssistantMessageParam(
-            role="assistant", content=content.content
-        )
+        text = content.content
+        if text and _is_yew_answer(content):
+            text = f"{YEW_LABEL} {text}"
+        param = ChatCompletionAssistantMessageParam(role="assistant", content=text)
         if isinstance(content, conversation.AssistantContent) and content.tool_calls:
             param["tool_calls"] = [
                 ChatCompletionMessageFunctionToolCallParam(
@@ -145,6 +168,23 @@ async def _deltas(
     yield data
 
 
+def _add_system_note(messages: list[ChatCompletionMessageParam], note: str) -> None:
+    """Add a note to the system prompt, adding one if there's none.
+
+    Appends to the existing system message rather than adding a second one,
+    which some OpenAI-compatible servers reject or move.
+    """
+    if messages and messages[0]["role"] == "system":
+        prompt = messages[0].get("content") or ""
+        messages[0] = ChatCompletionSystemMessageParam(
+            role="system", content=f"{prompt}\n\n{note}" if prompt else note
+        )
+    else:
+        messages.insert(
+            0, ChatCompletionSystemMessageParam(role="system", content=note)
+        )
+
+
 async def async_route(
     client: openai.AsyncOpenAI,
     model: str,
@@ -153,7 +193,8 @@ async def async_route(
 ) -> str:
     """Decide whether a question goes to Yew Search or to the LLM."""
     earlier = [
-        f"{content.role}: {content.content}"
+        f"{'yew search' if _is_yew_answer(content) else content.role}: "
+        f"{content.content}"
         for content in chat_log.content[:-1]
         if content.role in ("user", "assistant") and content.content
     ][-ROUTER_HISTORY:]
@@ -189,6 +230,8 @@ async def async_answer(
             for tool in chat_log.llm_api.tools
         ]
     args["messages"] = [m for c in chat_log.content if (m := _to_message(c))]
+    if any(_is_yew_answer(content) for content in chat_log.content):
+        _add_system_note(args["messages"], YEW_NOTE)
 
     for _iteration in range(MAX_TOOL_ITERATIONS):
         try:

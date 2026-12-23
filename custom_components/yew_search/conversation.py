@@ -31,7 +31,7 @@ from .const import (
     MODE_SUMMARY,
     ROUTE_LLM,
 )
-from .llm_route import async_answer, async_get_voice_apis, async_route
+from .llm_route import YEW_ANSWER, async_answer, async_get_voice_apis, async_route
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -288,7 +288,7 @@ async def _answer_deltas(
     report progress, then one 'completion' carries the whole answer. Either
     can send an 'error' event instead.
     """
-    yield {"role": "assistant"}
+    yield {"role": "assistant", "native": YEW_ANSWER}
     stripper = CitationStripper()
     answered = False
     async for event in events:

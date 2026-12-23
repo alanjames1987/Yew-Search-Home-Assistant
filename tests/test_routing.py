@@ -173,6 +173,7 @@ async def test_general_question_goes_to_llm(
     )
     assert answer_call.kwargs["model"] == "big"
     assert "Be brief." in answer_call.kwargs["messages"][0]["content"]
+    assert "Yew Search" not in answer_call.kwargs["messages"][0]["content"]
     assert [tool["function"]["name"] for tool in answer_call.kwargs["tools"]] == [
         "turn_on_light"
     ]
@@ -251,8 +252,46 @@ async def test_personal_question_goes_to_yew(
         "content"
     ]
     assert "user: when is my dentist appointment?" in router_prompt
-    assert "assistant: Tuesday at 3pm." in router_prompt
+    assert "yew search: Tuesday at 3pm." in router_prompt
     assert router_prompt.endswith("Question: and who with?")
+
+
+async def test_llm_is_told_which_answers_came_from_yew(
+    hass: HomeAssistant,
+    router_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    llm_client: MagicMock,
+) -> None:
+    """A Yew answer earlier in the conversation is labelled for the LLM.
+
+    Without the label the LLM takes it as its own reply and, knowing it can't
+    read email, apologises for it.
+    """
+    mock_search(
+        aioclient_mock,
+        "/v1/search/rag",
+        sse({"type": "chunk", "text": "You have 3 unread emails."}, {"type": "done"}),
+    )
+    llm_client.chat.completions.create.side_effect = [
+        reply("YEW"),
+        reply("GENERAL"),
+        reply("The president is ..."),
+    ]
+    result = await ask(hass, "how many unread emails do I have?")
+    await ask(hass, "who is the president?", result.conversation_id)
+
+    messages = llm_client.chat.completions.create.call_args.kwargs["messages"]
+    assert messages[0]["role"] == "system"
+    assert "Be brief." in messages[0]["content"]
+    assert "came from Yew Search" in messages[0]["content"]
+    assert [m["role"] for m in messages].count("system") == 1
+    assert {
+        "role": "assistant",
+        "content": (
+            "[Yew Search answered this from the user's own data] "
+            "You have 3 unread emails."
+        ),
+    } in messages
 
 
 async def test_router_failure_falls_back_to_yew(

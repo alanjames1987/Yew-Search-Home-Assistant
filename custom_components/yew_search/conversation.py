@@ -77,13 +77,24 @@ async def async_create_llm_client(
     """Create an OpenAI-compatible client, off the event loop like HA does."""
     return await hass.async_add_executor_job(
         partial(
-            openai.AsyncOpenAI,
-            base_url=url,
+            _create_llm_client,
+            url,
             # The client needs a key; servers without auth (Ollama) ignore it.
-            api_key=api_key or "none",
-            http_client=get_async_client(hass),
+            api_key or "none",
+            get_async_client(hass),
         )
     )
+
+
+def _create_llm_client(url: str, api_key: str, http_client: Any) -> openai.AsyncOpenAI:
+    """Create the client and load the parts of it we use, in the executor.
+
+    The openai package imports client.chat and client.models on first use;
+    doing that on the event loop is a blocking call Home Assistant warns about.
+    """
+    client = openai.AsyncOpenAI(base_url=url, api_key=api_key, http_client=http_client)
+    _ = client.chat.completions, client.models
+    return client
 
 
 class YewSearchConversationEntity(

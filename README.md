@@ -48,7 +48,7 @@ Each conversation agent can optionally have an LLM. With one, every question goe
 
 Set it up in the last step when adding or reconfiguring a conversation agent:
 
-- **LLM URL** and **LLM model:** any OpenAI-compatible API, for example OpenAI (`https://api.openai.com/v1`), Ollama (`http://<host>:11434/v1`), LiteLLM or OpenRouter.
+- **LLM URL** and **LLM model:** any OpenAI-compatible API, for example OpenAI (`https://api.openai.com/v1`), Anthropic (`https://api.anthropic.com/v1/`, through its [OpenAI SDK compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)), Ollama (`http://<host>:11434/v1`), LiteLLM or OpenRouter.
 - **Router model** (optional): a small, fast model just for routing, such as a 1–3B model on Ollama or a "mini" tier, so routing adds a fraction of a second. Empty means the LLM model routes too.
 - **Instructions** and **Control Home Assistant:** like Home Assistant's own LLM agents.
 

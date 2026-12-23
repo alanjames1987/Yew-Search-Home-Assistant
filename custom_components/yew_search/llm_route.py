@@ -146,7 +146,6 @@ async def async_route(
 
     result = await client.chat.completions.create(
         model=model,
-        temperature=0,
         messages=[
             ChatCompletionSystemMessageParam(role="system", content=ROUTER_PROMPT),
             ChatCompletionUserMessageParam(role="user", content=prompt),
